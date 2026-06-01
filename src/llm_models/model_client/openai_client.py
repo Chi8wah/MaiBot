@@ -1,4 +1,6 @@
 from dataclasses import dataclass, field, replace
+from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Coroutine, Dict, List, Mapping, Set, Tuple, cast
 from urllib.parse import urlparse
 from uuid import uuid4
@@ -42,6 +44,7 @@ from src.llm_models.exceptions import (
     RespNotOkException,
     RespParseException,
 )
+from src.llm_models.provider_request_sanitizer import sanitize_provider_request_snapshot
 from src.llm_models.openai_compat import (
     build_openai_compatible_client_config,
     normalize_openai_relative_endpoint,
@@ -138,6 +141,8 @@ from ..request_snapshot import (
 
 logger = get_logger("llm_models")
 
+DEBUG_REPLY_CACHE_DIR = Path("logs/debug_reply_cache")
+
 SUPPORTED_OPENAI_IMAGE_FORMATS = {"jpeg", "png", "webp"}
 """OpenAI 兼容图片输入稳定支持的格式集合。"""
 
@@ -192,6 +197,31 @@ OpenAIStreamResponseHandler = Callable[
 
 OpenAIResponseParser = Callable[[ChatCompletion], Tuple[APIResponse, UsageTuple | None]]
 """OpenAI 非流式响应解析函数类型。"""
+
+
+def _build_debug_provider_request_filename(model_name: str) -> str:
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    raw_name = f"provider_{timestamp}_{model_name or 'unknown'}.json"
+    return "".join(char if char.isalnum() or char in ("-", "_", ".") else "_" for char in raw_name)
+
+
+def _save_debug_provider_request_payload(model_name: str, request_payload: Dict[str, Any]) -> None:
+    if model_name != "deepseek-v4p":
+        return
+
+    from src.config.config import global_config
+
+    if not bool(getattr(global_config.debug, "record_reply_request", False)):
+        return
+
+    try:
+        DEBUG_REPLY_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        file_path = DEBUG_REPLY_CACHE_DIR / _build_debug_provider_request_filename(model_name)
+        with file_path.open("w", encoding="utf-8") as file:
+            json.dump(sanitize_provider_request_snapshot(request_payload), file, ensure_ascii=False, indent=2)
+        logger.info(f"DeepSeek provider 请求体已保存: {file_path.resolve()}")
+    except Exception as exc:
+        logger.warning(f"保存 DeepSeek provider 请求体失败: {exc}")
 
 
 def _build_fallback_tool_call_id(prefix: str) -> str:
@@ -942,6 +972,10 @@ def _prepare_embedding_extra_body(extra_body: Dict[str, Any]) -> Tuple[Dict[str,
         sdk_extra_body["encoding_format"] = omit
         snapshot_extra_body.pop("encoding_format", None)
     return sdk_extra_body, snapshot_extra_body
+
+
+def _attach_provider_request_snapshot(api_response: APIResponse, provider_request: Dict[str, Any]) -> None:
+    api_response.provider_request = provider_request
 
 
 def _build_api_status_message(error: APIStatusError) -> str:
@@ -1700,7 +1734,9 @@ class OpenaiClient(AdapterClient[AsyncStream[ChatCompletionChunk], ChatCompletio
                     ChatCompletion,
                     await await_task_with_interrupt(completion_task, request.interrupt_flag),
                 )
-                return active_response_parser(raw_response)
+                api_response, usage_record = active_response_parser(raw_response)
+                _attach_provider_request_snapshot(api_response, snapshot_provider_request)
+                return api_response, usage_record
 
             # 已知仅支持 max_completion_tokens 的模型直接走对应分支；否则先按常规发送，
             # 命中「max_tokens 不被支持」的 400 错误时自动改用 max_completion_tokens 重试并记忆。
