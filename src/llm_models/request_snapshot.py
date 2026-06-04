@@ -102,6 +102,47 @@ def _json_friendly(value: Any) -> Any:
     return str(value)
 
 
+def _sanitized_json_friendly(value: Any) -> Any:
+    """Convert a snapshot value to JSON and redact secret-like fields."""
+
+    return _sanitize_provider_request(_json_friendly(value))
+
+
+def extract_error_response_body(error: Exception) -> Any | None:
+    """尽量从异常对象中提取上游返回体，便于排查模型请求失败。"""
+    candidate_errors = [error, getattr(error, "__cause__", None)]
+
+    for candidate in candidate_errors:
+        if candidate is None:
+            continue
+
+        response = getattr(candidate, "response", None)
+        if response is not None:
+            response_json = getattr(response, "json", None)
+            if callable(response_json):
+                try:
+                    return _json_friendly(response_json())
+                except Exception:
+                    pass
+
+            response_text = getattr(response, "text", None)
+            if response_text not in (None, ""):
+                return str(response_text)
+
+            response_content = getattr(response, "content", None)
+            if response_content not in (None, b"", ""):
+                return _json_friendly(response_content)
+
+        response_body = getattr(candidate, "body", None)
+        if response_body not in (None, "", b""):
+            return _json_friendly(response_body)
+
+        ext_info = getattr(candidate, "ext_info", None)
+        if ext_info is not None:
+            return _json_friendly(ext_info)
+
+    return None
+
 def _sanitize_filename_component(value: str) -> str:
     """将任意字符串转换为适合文件名使用的片段。"""
     normalized_value = FILENAME_SAFE_PATTERN.sub("-", value.strip())
@@ -331,7 +372,7 @@ def serialize_model_info_snapshot(model_info: ModelInfo) -> dict[str, Any]:
     """序列化模型信息。"""
     return {
         "api_provider": model_info.api_provider,
-        "extra_params": _json_friendly(dict(model_info.extra_params)),
+        "extra_params": _sanitized_json_friendly(dict(model_info.extra_params)),
         "force_stream_mode": model_info.force_stream_mode,
         "max_tokens": model_info.max_tokens,
         "max_images": model_info.max_images,
@@ -412,7 +453,7 @@ def serialize_response_request_snapshot(request: ResponseRequest) -> dict[str, A
     """序列化文本/多模态请求。"""
     return {
         "item_schema_version": CONTEXT_ITEM_SCHEMA_VERSION,
-        "extra_params": _json_friendly(dict(request.extra_params)),
+        "extra_params": _sanitized_json_friendly(dict(request.extra_params)),
         "max_tokens": request.max_tokens,
         "context_items": serialize_context_items_snapshot(request.context_items),
         "logical_turn_id": request.logical_turn_id,
@@ -429,7 +470,7 @@ def serialize_embedding_request_snapshot(request: EmbeddingRequest) -> dict[str,
     """序列化嵌入请求。"""
     return {
         "embedding_input": request.embedding_input,
-        "extra_params": _json_friendly(dict(request.extra_params)),
+        "extra_params": _sanitized_json_friendly(dict(request.extra_params)),
         "model_info": serialize_model_info_snapshot(request.model_info),
         "request_kind": "embedding",
     }
@@ -455,7 +496,7 @@ def serialize_audio_request_snapshot(request: AudioTranscriptionRequest) -> dict
     """序列化音频转写请求。"""
     return {
         "audio_base64": request.audio_base64,
-        "extra_params": _json_friendly(dict(request.extra_params)),
+        "extra_params": _sanitized_json_friendly(dict(request.extra_params)),
         "max_tokens": request.max_tokens,
         "model_info": serialize_model_info_snapshot(request.model_info),
         "request_kind": "audio_transcription",
