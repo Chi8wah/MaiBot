@@ -1654,6 +1654,15 @@ class MaisakaChatLoopService:
         if not private_screen_items and request_kind == "planner" and bool(
             getattr(global_config.debug, "record_planner_request", False)
         ):
+            final_tool_calls = [
+                ToolCall(
+                    call_id=tool_call.call_id,
+                    func_name=tool_call.func_name,
+                    args=tool_call.materialize_args(),
+                    extra_content=tool_call.materialize_extra_content(),
+                )
+                for tool_call in get_response_tool_calls(final_output_items)
+            ]
             await asyncio.to_thread(
                 self._save_debug_planner_request_body,
                 request_kind=request_kind,
@@ -1675,10 +1684,10 @@ class MaisakaChatLoopService:
                     prompt_cache_miss_tokens=getattr(generation_result, "prompt_cache_miss_tokens", 0) or 0,
                 ),
                 final_response_body=self._serialize_llm_response_body(
-                    response=get_response_text(final_output_items) or "",
-                    reasoning=generation_result.reasoning or "",
+                    response=get_response_text(final_output_items),
+                    reasoning=get_response_reasoning(final_output_items),
                     model_name=generation_result.model_name or "",
-                    tool_calls=get_response_tool_calls(final_output_items),
+                    tool_calls=final_tool_calls,
                     prompt_tokens=prompt_tokens,
                     completion_tokens=completion_tokens,
                     total_tokens=total_tokens,
