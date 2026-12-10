@@ -1,13 +1,13 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
 import pytest
 
 from src.config.model_configs import APIProvider, ModelInfo, TaskConfig
 from src.llm_models import utils_model
 from src.llm_models.exceptions import ContentSafetyRejectionException
-from src.llm_models.model_client.base_client import APIResponse, ResponseRequest
+from src.llm_models.model_client.base_client import APIResponse, RequestTraceContext, ResponseRequest
 from src.llm_models.payload_content.context_item import build_portable_output_items
 from src.llm_models.utils_model import LLMOrchestrator, RequestType
 
@@ -57,6 +57,13 @@ async def test_high_risk_rejection_switches_model_without_retry(monkeypatch: pyt
     succeeded_models = []
     usage_outcomes = []
 
+    def save_failed_snapshot(*, trace_context: RequestTraceContext | None, **kwargs: Any) -> Path:
+        assert trace_context is not None
+        snapshot_path = tmp_path / "failure.json"
+        trace_context.snapshot_path = str(snapshot_path)
+        snapshots.append(kwargs)
+        return snapshot_path
+
     @asynccontextmanager
     async def track_usage(*args: str) -> AsyncIterator[None]:
         del args
@@ -69,11 +76,7 @@ async def test_high_risk_rejection_switches_model_without_retry(monkeypatch: pyt
 
     monkeypatch.setattr(LLMOrchestrator, "_select_model", select_model)
     monkeypatch.setattr(utils_model, "track_model_task_usage", track_usage)
-    monkeypatch.setattr(
-        utils_model,
-        "save_failed_request_snapshot",
-        lambda **kwargs: snapshots.append(kwargs) or tmp_path / "failure.json",
-    )
+    monkeypatch.setattr(utils_model, "save_failed_request_snapshot", save_failed_snapshot)
     monkeypatch.setattr(
         utils_model,
         "update_failed_request_attempt",
