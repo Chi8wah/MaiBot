@@ -1419,7 +1419,10 @@ class OpenaiClient(AdapterClient[AsyncStream[ChatCompletionChunk], ChatCompletio
         # 此时若没有自定义 Authorization 头覆盖占位密钥，每次请求都要显式省略它
         self._omit_sdk_authorization = not client_config.api_key and _AUTHORIZATION_HEADER not in default_headers
         self.client = AsyncOpenAI(
-            http_client=DefaultAsyncHttpxClient(verify=get_shared_ssl_context()),
+            http_client=DefaultAsyncHttpxClient(
+                verify=get_shared_ssl_context(),
+                proxy=api_provider.proxy_url.strip() or None,
+            ),
             api_key=client_config.api_key or _SDK_AUTH_PLACEHOLDER_API_KEY,
             organization=api_provider.organization,
             project=api_provider.project,

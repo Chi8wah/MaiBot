@@ -10,6 +10,7 @@ import pytest
 from src.A_memorix.core.embedding import api_adapter as api_adapter_module
 from src.A_memorix.core.embedding.api_adapter import EmbeddingAPIAdapter
 from src.A_memorix.core.utils.runtime_self_check import run_embedding_runtime_self_check
+from src.config.model_configs import APIProvider, ModelInfo
 
 
 class _FakeEmbeddingClient:
@@ -93,6 +94,30 @@ def test_auto_embedding_fingerprint_uses_resolved_candidate_model(monkeypatch):
     assert observed_fingerprint["model"] == "embedding-model"
     assert observed_fingerprint["provider"] == "provider-1"
     assert cold_fingerprint["hash"] == observed_fingerprint["hash"]
+
+
+def test_socks_proxy_does_not_change_embedding_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = APIProvider(name="embed-provider", base_url="https://embed.test/v1")
+    model = ModelInfo(
+        name="text-embedding-v4",
+        model_identifier="text-embedding-v4",
+        model_type="embedding",
+        api_provider=provider.name,
+    )
+    config = SimpleNamespace(
+        models=[model],
+        api_providers=[provider],
+        model_task_config=SimpleNamespace(embedding=SimpleNamespace(model_list=[model.name])),
+    )
+    monkeypatch.setattr(api_adapter_module.config_manager, "model_config", config)
+    adapter = EmbeddingAPIAdapter(model_name=model.name, default_dimension=1024)
+    fingerprint = adapter.get_embedding_fingerprint(dimension=1024)
+    configuration_key = adapter.get_embedding_configuration_key()
+
+    config.api_providers = [provider.model_copy(update={"proxy_url": "socks5h://127.0.0.1:1080"})]
+
+    assert adapter.get_embedding_fingerprint(dimension=1024) == fingerprint
+    assert adapter.get_embedding_configuration_key() == configuration_key
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,6 @@
 from enum import Enum
 from typing import Any, List, Literal, Tuple
+from urllib.parse import urlsplit
 
 from src.common.i18n import t
 from src.web_search.config import WebSearchTaskConfig
@@ -52,6 +53,15 @@ class APIProvider(ConfigBase):
         },
     )
     """API服务商的BaseURL"""
+
+    proxy_url: str = Field(
+        default="",
+        repr=False,
+        json_schema_extra={
+            "x-widget": "input",
+        },
+    )
+    """此 OpenAI 兼容供应商请求使用的无鉴权 SOCKS5 地址，如 `socks5h://127.0.0.1:1080`；留空时不指定代理。"""
 
     api_key: str = Field(
         default_factory=str,
@@ -188,6 +198,27 @@ class APIProvider(ConfigBase):
     """重试间隔 (如果API调用失败, 重试的间隔时间, 单位: 秒)"""
 
 
+def _is_socks5_proxy_url(url: str) -> bool:
+    """检查无鉴权的 SOCKS5 代理地址，不解析域名或访问网络。"""
+    if any(character.isspace() or ord(character) < 32 for character in url) or "\\" in url:
+        return False
+    try:
+        proxy = urlsplit(url)
+        port = proxy.port
+        return (
+            proxy.scheme in {"socks5", "socks5h"}
+            and bool(proxy.hostname)
+            and port is not None
+            and port > 0
+            and proxy.username is None
+            and proxy.path in {"", "/"}
+            and not proxy.query
+            and not proxy.fragment
+        )
+    except ValueError:
+        return False
+
+
 def provider_configuration_errors(provider: APIProvider) -> List[str]:
     """收集调用所需的供应商配置问题，供启动诊断、WebUI 和请求入口共用。"""
     errors: List[str] = []
@@ -200,6 +231,11 @@ def provider_configuration_errors(provider: APIProvider) -> List[str]:
         errors.append(t("config.api_provider_name_empty"))
     if not provider.client_type.strip():
         errors.append("client_type 不能为空")
+    if proxy_url := provider.proxy_url.strip():
+        if provider.client_type not in {"openai", "openai_responses"}:
+            errors.append("proxy_url 仅支持 openai 和 openai_responses 客户端")
+        if not _is_socks5_proxy_url(proxy_url):
+            errors.append("proxy_url 必须是带端口的无鉴权 SOCKS5 地址（socks5:// 或 socks5h://）")
     if provider.auth_type == OpenAICompatibleAuthType.HEADER and not provider.auth_header_name.strip():
         errors.append("当 auth_type=header 时，auth_header_name 不能为空")
     if provider.auth_type == OpenAICompatibleAuthType.QUERY and not provider.auth_query_name.strip():

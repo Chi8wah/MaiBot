@@ -1,15 +1,22 @@
 from types import SimpleNamespace
-from typing import Any, Dict, Literal, Protocol, cast
+from typing import Any, Dict, List, Literal, Protocol, cast
 
 import json
 
-import httpx
-import pytest
-from openai import AsyncOpenAI, omit
+from openai import AsyncOpenAI, DefaultAsyncHttpxClient, omit
 from openai.types.chat import ChatCompletion
 from openai.types.chat.chat_completion_chunk import ChoiceDelta
 
-from src.config.model_configs import APIProvider, ModelInfo, ReasoningParseMode, ToolArgumentParseMode
+import httpx
+import pytest
+
+from src.config.model_configs import (
+    APIProvider,
+    ModelInfo,
+    ReasoningParseMode,
+    ToolArgumentParseMode,
+    provider_configuration_errors,
+)
 from src.llm_models.exceptions import RespParseException
 from src.llm_models.model_client.base_client import EmbeddingRequest, ImageEmbeddingRequest
 from src.llm_models.model_client.image_embedding_protocols import (
@@ -22,6 +29,52 @@ from src.llm_models.model_client.openai_client import (
     _OpenAIStreamAccumulator,
     _default_normal_response_parser,
 )
+
+
+@pytest.mark.asyncio
+async def test_socks_proxy_is_scoped_to_the_configured_openai_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    proxy_url = "socks5h://127.0.0.1:1080"
+    embedding_provider = APIProvider(name="embed-provider", base_url="https://embed.test/v1", proxy_url=proxy_url)
+    reply_provider = APIProvider(name="reply-provider", base_url="https://reply.test/v1")
+    proxies: List[str | None] = []
+
+    def capture_http_client(**kwargs: Any) -> DefaultAsyncHttpxClient:
+        proxies.append(kwargs.get("proxy"))
+        return DefaultAsyncHttpxClient(**kwargs)
+
+    monkeypatch.setattr("src.llm_models.model_client.openai_client.DefaultAsyncHttpxClient", capture_http_client)
+    embedding_client = OpenaiClient(embedding_provider)
+    reply_client = OpenaiClient(reply_provider)
+    try:
+        assert proxies == [proxy_url, None]
+        assert str(embedding_client.client.base_url).rstrip("/") == embedding_provider.base_url
+        assert str(reply_client.client.base_url).rstrip("/") == reply_provider.base_url
+    finally:
+        await embedding_client.aclose()
+        await reply_client.aclose()
+
+
+@pytest.mark.parametrize(
+    ("client_type", "proxy_url", "valid"),
+    [
+        ("openai", "", True),
+        ("openai", "socks5h://127.0.0.1:1080", True),
+        ("openai_responses", "socks5://[::1]:1080", True),
+        ("gemini", "socks5h://127.0.0.1:1080", False),
+        ("openai", "https://proxy.test:1080", False),
+        ("openai", "socks5h://127.0.0.1", False),
+        ("openai", "socks5h://127.0.0.1:bad-port", False),
+        ("openai", "socks5h://user:password@127.0.0.1:1080", False),
+    ],
+)
+def test_provider_proxy_configuration(client_type: str, proxy_url: str, valid: bool) -> None:
+    provider = APIProvider(name="provider", base_url="https://provider.test/v1", client_type=client_type, proxy_url=proxy_url)
+
+    errors = provider_configuration_errors(provider)
+
+    assert (not errors) is valid
+    if not valid:
+        assert all("proxy_url" in error and proxy_url not in error for error in errors)
 
 
 MISTRAL_CONTENT = [
